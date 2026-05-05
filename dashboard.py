@@ -101,17 +101,14 @@ app.layout = html.Div(style={"fontFamily":"'Segoe UI',Arial,sans-serif",
                    style={"margin":"1px 0 0","color":"#B8C9E8","fontSize":"12px"}),
         ]),
         html.Div([
-            html.Span("● LIVE", style={"color":BRAND_GREEN,"fontWeight":"700",
-                                        "fontSize":"12px","marginRight":"16px"}),
             html.Button("✕ Clear Selection", id="btn-clear", n_clicks=0, style={
-                "background":"transparent","border":"1px solid rgba(255,255,255,0.4)",
-                "color":"white","borderRadius":"6px","padding":"5px 14px",
+                "background":"transparent","border":"none",
+                "color":"rgba(255,255,255,0.7)","padding":"5px 0",
                 "cursor":"pointer","fontSize":"12px"
             }),
         ], style={"display":"flex","alignItems":"center"}),
     ], style={"background":BRAND_BLUE,"padding":"16px 30px","display":"flex",
-              "justifyContent":"space-between","alignItems":"center",
-              "boxShadow":"0 2px 8px rgba(0,0,0,0.15)"}),
+              "justifyContent":"space-between","alignItems":"center"}),
 
     # Active selection chips
     html.Div(id="active-chips", style={
