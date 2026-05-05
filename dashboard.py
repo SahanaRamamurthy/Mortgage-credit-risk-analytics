@@ -1,5 +1,6 @@
 """
 Mortgage Portfolio Risk Analytics — Live Interactive Dashboard
+Data source: Google BigQuery (mortgage-risk-analytics.mortgage_portfolio)
 Cross-filtering: click any chart element → all other charts dim & highlight.
 Run:  python dashboard.py
 Open: http://127.0.0.1:8050
@@ -11,26 +12,28 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from dash import Dash, dcc, html, Input, Output, State, callback, ctx
+from google.cloud import bigquery
 import warnings; warnings.filterwarnings("ignore")
 
-# ── Data ──────────────────────────────────────────────────────────────────────
-df = pd.read_csv("data/processed/mortgage_clean.csv", parse_dates=["origination_date"])
+# ── BigQuery connection ────────────────────────────────────────────────────────
+PROJECT_ID = "mortgage-risk-analytics"
+DATASET    = "mortgage_portfolio"
+client     = bigquery.Client(project=PROJECT_ID)
 
-np.random.seed(42)
-months     = pd.date_range("2023-01-01", "2024-12-01", freq="MS")
-rate_cycle = np.concatenate([np.linspace(5.0, 7.2, 12), np.linspace(7.2, 6.5, 12)])
-kpi_rows   = []
-for i, m in enumerate(months):
-    sf = 1 + (rate_cycle[i] - 5.0) / 20
-    kpi_rows.append({
-        "month": m, "avg_rate_pct": rate_cycle[i],
-        "total_ead_b":        12.4 + np.random.normal(0, 0.1),
-        "npl_rate_pct":       0.018 * sf * 100 + np.random.normal(0, 0.05),
-        "arrears_30_pct":     0.032 * sf * 100 + np.random.normal(0, 0.08),
-        "avg_nim_pct":        2.1 - (rate_cycle[i] - 5.0) * 0.08 + np.random.normal(0, 0.05),
-        "expected_loss_m":    28 * sf + np.random.normal(0, 1.5),
-    })
-kpi = pd.DataFrame(kpi_rows)
+print("Fetching data from BigQuery...")
+df = client.query(f"""
+    SELECT * FROM `{PROJECT_ID}.{DATASET}.loans`
+""").to_dataframe()
+df["origination_date"] = pd.to_datetime(df["origination_date"])
+df["orig_year"] = df["origination_date"].dt.year
+
+kpi = client.query(f"""
+    SELECT * FROM `{PROJECT_ID}.{DATASET}.kpi_monthly`
+    ORDER BY month
+""").to_dataframe()
+kpi["month"] = pd.to_datetime(kpi["month"])
+print(f"✓ Loaded {len(df):,} loans from BigQuery")
+
 
 # ── Palette ───────────────────────────────────────────────────────────────────
 BRAND_BLUE  = "#003087"
