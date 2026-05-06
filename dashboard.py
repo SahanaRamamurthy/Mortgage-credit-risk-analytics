@@ -109,10 +109,135 @@ def row(*children):
 app = Dash(__name__, title="Mortgage Risk Dashboard",
            suppress_callback_exceptions=True)
 
+GLOSSARY = [
+    ("📊 Portfolio Metrics", [
+        ("EAD — Exposure at Default",
+         "The total amount of money the bank is owed at the moment a borrower defaults. For a mortgage, this is roughly the outstanding loan balance."),
+        ("NPL Rate — Non-Performing Loan Rate",
+         "The percentage of loans that are 90+ days overdue. A loan is 'non-performing' when the borrower has stopped making repayments for 3 months."),
+        ("LVR — Loan-to-Value Ratio",
+         "Loan amount ÷ Property value. If you borrowed $800K on a $1M house, your LVR is 80%. Higher LVR = less equity = more risk for the bank. APRA flags anything above 80%."),
+        ("DSR — Debt Service Ratio",
+         "Annual loan repayments ÷ Annual income. If you earn $100K and repayments are $35K/year, your DSR is 35%. APRA considers DSR above 35-40% a stress indicator."),
+        ("NIM — Net Interest Margin",
+         "The profit the bank makes on a loan: Interest rate charged to borrower minus the bank's cost of funding. Example: charge 6%, fund at 4%, NIM = 2%."),
+        ("DPD — Days Past Due",
+         "How many days a borrower is late on their repayment. 30 DPD = 1 month late. 90+ DPD = non-performing (NPL)."),
+        ("LMI — Lenders Mortgage Insurance",
+         "Insurance the borrower pays when LVR > 80%. It protects the bank (not the borrower) if there is a default and the property sale doesn't cover the loan."),
+    ]),
+    ("⚠️ Credit Risk (PD · LGD · EAD)", [
+        ("PD — Probability of Default",
+         "The estimated chance that a borrower will stop repaying their loan over the next 12 months. Expressed as a percentage. E.g. PD = 2.5% means a 1-in-40 chance of default."),
+        ("LGD — Loss Given Default",
+         "If a borrower defaults, how much of the loan does the bank actually lose? If property is sold for $750K but loan is $800K, LGD = $50K ÷ $800K = 6.25%. Lower LGD = more equity = smaller loss."),
+        ("Expected Loss (EL)",
+         "EL = PD × LGD × EAD. The average dollar loss the bank expects on a loan. Example: PD 2%, LGD 20%, EAD $500K → EL = $2,000. This drives how much the bank sets aside as a provision."),
+        ("Credit Band (AAA → CCC)",
+         "A risk grade assigned to each loan based on the borrower's credit score. AAA = very safe (score 800-850, low risk weight). CCC = high risk (score below 550, high risk weight). Banks use these to calculate regulatory capital."),
+    ]),
+    ("🎲 Monte Carlo VaR", [
+        ("Monte Carlo Simulation",
+         "Running thousands of 'what if' scenarios — what if property prices fall 20%? What if 500 borrowers default at once? The model runs 10,000 such scenarios and shows the range of possible portfolio losses."),
+        ("VaR — Value at Risk",
+         "The maximum loss the portfolio would suffer at a given confidence level. VaR 99% = $80M means: in 99 out of 100 scenarios, losses stay below $80M. The 1-in-100 scenario is the one to worry about."),
+        ("CVaR — Conditional Value at Risk",
+         "Also called Expected Shortfall. When losses DO exceed the VaR threshold, what is the average loss? CVaR is more informative than VaR because it captures the severity of tail events, not just whether they happen."),
+        ("VaR @ 99.9% (ICAAP)",
+         "APRA requires banks to hold enough capital to survive a 1-in-1000 year loss event. The 99.9% VaR is that threshold — it drives how much regulatory capital the bank must hold under Basel III Pillar 2."),
+        ("Unexpected Loss (UL)",
+         "UL = VaR 99.9% minus Expected Loss. The EL is already covered by loan pricing and provisions. The UL is the surprise — the extra loss that needs to be covered by capital."),
+    ]),
+    ("🔍 SHAP Explainability", [
+        ("SHAP — SHapley Additive exPlanations",
+         "A mathematical method that explains ML model predictions by showing each feature's contribution. Think of it as: 'Your PD is 4.2% — LVR adds +1.8%, DSR adds +1.1%, good credit score reduces it by -0.7%...'"),
+        ("SHAP Waterfall Chart",
+         "A chart for one specific loan showing which features push the PD up (red bars, positive SHAP) and which push it down (green bars, negative SHAP). The sum of all bars = the loan's predicted PD."),
+        ("Global Feature Importance",
+         "The average absolute SHAP value across all loans. Shows which features matter most for the entire portfolio. If LVR has the highest importance, it means LVR is the strongest predictor of default across all loans."),
+        ("APRA CPG 220",
+         "APRA's model risk management guidelines. They require banks to be able to explain why their credit risk models produce specific outputs — SHAP is the industry standard tool for this."),
+    ]),
+    ("🏛️ Regulatory Terms", [
+        ("APRA — Australian Prudential Regulation Authority",
+         "Australia's banking regulator. Sets the rules for how much capital banks must hold, how they assess credit risk, and what standards their models must meet."),
+        ("Basel III",
+         "International banking regulations agreed by 27 countries. Sets minimum capital requirements: banks must hold at least 8% of Risk-Weighted Assets as capital, plus a 2.5% conservation buffer."),
+        ("IRB — Internal Ratings Based Approach",
+         "A Basel III method where banks use their own PD, LGD, EAD models (instead of APRA's standard formulas) to calculate risk-weighted assets and capital. Requires APRA approval."),
+        ("Risk-Weighted Assets (RWA)",
+         "Not all loans are equally risky. APRA assigns risk weights: a AAA loan might have a 20% weight, a CCC loan gets 150%. RWA = Loan balance × Risk weight. Capital requirement is calculated on RWA."),
+        ("ICAAP — Internal Capital Adequacy Assessment Process",
+         "A bank's own analysis of how much capital it needs to survive extreme stress — including the 99.9% VaR scenario. Submitted to APRA annually."),
+        ("NCCP Act",
+         "National Consumer Credit Protection Act. Australia's responsible lending law. Requires banks to verify borrower income and expenses, ensure loans are 'not unsuitable', and document their assessment."),
+        ("IO — Interest Only",
+         "A loan type where the borrower only pays interest for a set period (e.g. 5 years), not principal. At the end of the IO period, repayments jump significantly. Major risk flag for APRA."),
+    ]),
+    ("📅 Vintage Analysis", [
+        ("Vintage",
+         "The year a loan was originated (written). Loans written in 2021 (near-zero interest rates) may perform very differently from loans written in 2023 (high rates). Vintage analysis tracks this."),
+        ("Seasoning",
+         "'Months on Book' — how long the loan has been active. Newly originated loans often look fine; defaults tend to peak 2-4 years after origination as financial stress builds."),
+    ]),
+]
+
+def glossary_term(term, definition):
+    return html.Div([
+        html.P(term, style={"margin":"0 0 3px","fontWeight":"700","fontSize":"13px","color":"#1F2937"}),
+        html.P(definition, style={"margin":"0","fontSize":"12px","color":"#4B5563","lineHeight":"1.6"}),
+    ], style={"padding":"10px 0","borderBottom":"1px solid #F3F4F6"})
+
+def glossary_panel():
+    sections = []
+    for section_title, terms in GLOSSARY:
+        sections.append(html.P(section_title, style={
+            "margin":"16px 0 8px","fontSize":"13px","fontWeight":"700",
+            "color":BRAND_BLUE,"background":"#EEF2FF","padding":"6px 10px",
+            "borderRadius":"6px"
+        }))
+        for term, defn in terms:
+            sections.append(glossary_term(term, defn))
+    return sections
+
 app.layout = html.Div(style={"fontFamily":"'Segoe UI',Arial,sans-serif",
                               "background":"#F0F4F8","minHeight":"100vh"}, children=[
 
     dcc.Store(id="xf-store", data={}),
+    dcc.Store(id="glossary-open", data=False),
+
+    # ── Glossary side panel ────────────────────────────────────────────────────
+    html.Div([
+        html.Div([
+            html.Div([
+                html.H3("📖 Glossary of Terms",
+                        style={"margin":"0","fontSize":"16px","fontWeight":"700","color":BRAND_BLUE}),
+                html.P("Plain-English explanations of every term on this dashboard",
+                       style={"margin":"4px 0 0","fontSize":"11px","color":"#6B7280"}),
+            ]),
+            html.Button("✕", id="glossary-close", n_clicks=0, style={
+                "background":"transparent","border":"none","fontSize":"20px",
+                "cursor":"pointer","color":"#6B7280","lineHeight":"1","padding":"0"
+            }),
+        ], style={"display":"flex","justifyContent":"space-between","alignItems":"flex-start",
+                  "padding":"20px 20px 12px","borderBottom":"2px solid #EEF2FF"}),
+        html.Div(glossary_panel(), style={
+            "padding":"0 20px 20px","overflowY":"auto","height":"calc(100vh - 90px)"
+        }),
+    ], id="glossary-panel", style={
+        "position":"fixed","top":"0","right":"-420px","width":"400px","height":"100vh",
+        "background":"white","boxShadow":"-4px 0 20px rgba(0,0,0,0.12)",
+        "zIndex":"9999","transition":"right 0.3s ease","overflowY":"hidden"
+    }),
+
+    # ── Floating ? button ──────────────────────────────────────────────────────
+    html.Button("?", id="glossary-open-btn", n_clicks=0, style={
+        "position":"fixed","bottom":"28px","right":"28px","zIndex":"9998",
+        "width":"48px","height":"48px","borderRadius":"50%",
+        "background":BRAND_BLUE,"color":"white","border":"none",
+        "fontSize":"20px","fontWeight":"700","cursor":"pointer",
+        "boxShadow":"0 4px 14px rgba(0,48,135,0.4)","lineHeight":"1"
+    }),
 
     # Header
     html.Div([
@@ -426,6 +551,24 @@ def ai_memo_tab_layout():
             ], style={"flex":"1"}),
         ], style={"display":"flex","gap":"16px","padding":"0 30px 24px","alignItems":"flex-start"}),
     ])
+
+
+# ── Glossary open/close ───────────────────────────────────────────────────────
+@callback(
+    Output("glossary-panel", "style"),
+    Input("glossary-open-btn", "n_clicks"),
+    Input("glossary-close",    "n_clicks"),
+    State("glossary-panel",    "style"),
+    prevent_initial_call=True,
+)
+def toggle_glossary(open_clicks, close_clicks, current_style):
+    triggered = ctx.triggered_id
+    style = dict(current_style)
+    if triggered == "glossary-open-btn":
+        style["right"] = "0px"
+    else:
+        style["right"] = "-420px"
+    return style
 
 
 @callback(Output("tab-content","children"), Input("main-tabs","value"))
