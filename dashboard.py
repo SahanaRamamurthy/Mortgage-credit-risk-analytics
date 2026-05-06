@@ -1,7 +1,7 @@
 """
 Mortgage Portfolio Risk Analytics — Live Interactive Dashboard
 Data source: Google BigQuery (mortgage-risk-analytics.mortgage_portfolio)
-Cross-filtering: click any chart element → all other charts dim & highlight.
+Features: Cross-filter portfolio | Monte Carlo VaR | SHAP Explainability | AI Credit Memo
 Run:  python dashboard.py
 Open: http://127.0.0.1:8050
 """
@@ -13,26 +13,45 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from dash import Dash, dcc, html, Input, Output, State, callback, ctx
 from google.cloud import bigquery
+import sys, os
 import warnings; warnings.filterwarnings("ignore")
+
+sys.path.insert(0, "src")
+from monte_carlo   import run_monte_carlo
+from shap_analysis import prepare_features, train_model, get_shap_values, get_loan_shap, get_global_importance, FEATURES, FEATURE_LABELS
+from credit_memo   import generate_credit_memo
 
 # ── BigQuery connection ────────────────────────────────────────────────────────
 PROJECT_ID = "mortgage-risk-analytics"
 DATASET    = "mortgage_portfolio"
-client     = bigquery.Client(project=PROJECT_ID)
+bq_client  = bigquery.Client(project=PROJECT_ID)
 
 print("Fetching data from BigQuery...")
-df = client.query(f"""
+df = bq_client.query(f"""
     SELECT * FROM `{PROJECT_ID}.{DATASET}.loans`
 """).to_dataframe()
 df["origination_date"] = pd.to_datetime(df["origination_date"])
 df["orig_year"] = df["origination_date"].dt.year
 
-kpi = client.query(f"""
+kpi = bq_client.query(f"""
     SELECT * FROM `{PROJECT_ID}.{DATASET}.kpi_monthly`
     ORDER BY month
 """).to_dataframe()
 kpi["month"] = pd.to_datetime(kpi["month"])
 print(f"✓ Loaded {len(df):,} loans from BigQuery")
+
+# ── Pre-compute SHAP model (once at startup) ──────────────────────────────────
+print("Training SHAP model...")
+df_feat = prepare_features(df)
+shap_model, X_all = train_model(df)
+_, shap_values    = get_shap_values(shap_model, X_all)
+global_importance = get_global_importance(shap_values, X_all)
+print("✓ SHAP model ready")
+
+# ── Pre-compute Monte Carlo (once at startup) ─────────────────────────────────
+print("Running Monte Carlo simulation (10,000 scenarios)...")
+mc_results = run_monte_carlo(df)
+print(f"✓ Monte Carlo complete | 99.9% VaR: AUD {mc_results['var_999']/1e6:.1f}M")
 
 
 # ── Palette ───────────────────────────────────────────────────────────────────
@@ -100,7 +119,7 @@ app.layout = html.Div(style={"fontFamily":"'Segoe UI',Arial,sans-serif",
         html.Div([
             html.H1("Mortgage Portfolio",
                     style={"margin":"0","color":"white","fontSize":"21px","fontWeight":"700"}),
-            html.P("Risk Analytics Dashboard  |  10,000 loans  |  AUD 5.3B exposure",
+            html.P("Risk Analytics Dashboard  |  10,000 loans  |  AUD 5.3B exposure  |  Powered by BigQuery",
                    style={"margin":"1px 0 0","color":"#B8C9E8","fontSize":"12px"}),
         ]),
         html.Div([
@@ -113,85 +132,48 @@ app.layout = html.Div(style={"fontFamily":"'Segoe UI',Arial,sans-serif",
     ], style={"background":BRAND_BLUE,"padding":"16px 30px","display":"flex",
               "justifyContent":"space-between","alignItems":"center"}),
 
-    # Active selection chips
-    html.Div(id="active-chips", style={
-        "padding":"6px 30px","background":"#EEF2FF","borderBottom":"1px solid #C7D2FE",
-        "minHeight":"30px","display":"flex","alignItems":"center","flexWrap":"wrap","gap":"6px"
-    }),
+    # ── TABS ──────────────────────────────────────────────────────────────────
+    dcc.Tabs(id="main-tabs", value="tab-portfolio", style={"fontFamily":"'Segoe UI',Arial"},
+        children=[
 
-    # Dropdown filters
-    html.Div([
-        html.Div([
-            html.Label("State",   style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
-            dcc.Dropdown(id="dd-state",
-                options=[{"label":"All States","value":"ALL"}]+[{"label":s,"value":s} for s in STATES],
-                value="ALL", clearable=False, style={"fontSize":"12px"}),
-        ], style={"flex":"1"}),
-        html.Div([
-            html.Label("Purpose", style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
-            dcc.Dropdown(id="dd-purpose",
-                options=[{"label":"All","value":"ALL"}]+[{"label":p,"value":p} for p in PURPOSES],
-                value="ALL", clearable=False, style={"fontSize":"12px"}),
-        ], style={"flex":"1"}),
-        html.Div([
-            html.Label("Product", style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
-            dcc.Dropdown(id="dd-product",
-                options=[{"label":"All","value":"ALL"}]+[{"label":p,"value":p} for p in PRODUCTS],
-                value="ALL", clearable=False, style={"fontSize":"12px"}),
-        ], style={"flex":"1"}),
-        html.Div([
-            html.Label("LVR Range (%)", style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
-            dcc.RangeSlider(id="sl-lvr", min=0, max=120, step=5, value=[0,120],
-                marks={0:"0",40:"40",80:"80",120:"120"},
-                tooltip={"placement":"bottom","always_visible":False}),
-        ], style={"flex":"2","paddingTop":"4px"}),
-    ], style={"background":"white","padding":"14px 30px","display":"flex","gap":"20px",
-              "alignItems":"flex-end","borderBottom":"1px solid #E5E7EB"}),
+        # ════════════════════════════════════════════════════════
+        # TAB 1 — PORTFOLIO OVERVIEW (existing cross-filter dash)
+        # ════════════════════════════════════════════════════════
+        dcc.Tab(label="📊 Portfolio Overview", value="tab-portfolio",
+            style={"padding":"10px 20px","fontWeight":"600","fontSize":"13px"},
+            selected_style={"padding":"10px 20px","fontWeight":"700","fontSize":"13px",
+                           "borderTop":f"3px solid {BRAND_BLUE}","color":BRAND_BLUE}),
 
-    # KPI cards
-    html.Div(id="kpi-row", style={"display":"flex","gap":"14px","padding":"18px 30px","flexWrap":"wrap"}),
+        # ════════════════════════════════════════════════════════
+        # TAB 2 — MONTE CARLO VaR
+        # ════════════════════════════════════════════════════════
+        dcc.Tab(label="🎲 Monte Carlo VaR", value="tab-mc",
+            style={"padding":"10px 20px","fontWeight":"600","fontSize":"13px"},
+            selected_style={"padding":"10px 20px","fontWeight":"700","fontSize":"13px",
+                           "borderTop":f"3px solid {BRAND_BLUE}","color":BRAND_BLUE}),
 
-    # Chart rows
-    row(
-        card("Arrears Trend (2023–2024)",
-             "Hover to compare NPL vs 30+ DPD vs rate cycle",
-             "ch-trend", flex=2),
-        card("Arrears Waterfall",
-             "Click a bucket → all charts highlight that tier",
-             "ch-waterfall", flex=1),
-    ),
-    row(
-        card("LVR Distribution",
-             "Click a bar → filter all charts to that LVR band",
-             "ch-lvr", flex=1),
-        card("NPL Rate — State × LVR Heatmap",
-             "Click a cell → filter to that state + LVR combination",
-             "ch-heat", flex=1.5),
-    ),
-    row(
-        card("EAD by Credit Band",
-             "Click a band → dim everything else across all charts",
-             "ch-band", flex=1),
-        card("NIM vs Expected Loss Rate",
-             "Margin compression during 2023 rate hike cycle",
-             "ch-nim",  flex=1),
-        card("Vintage Default Rate",
-             "Click a bar → filter to that origination year",
-             "ch-vintage", flex=1),
-    ),
-    row(
-        card("PD vs LVR Scatter",
-             "Hover any dot for full loan details. Click to highlight that state.",
-             "ch-scatter", height=310, flex=1.5),
-        card("Expected Loss by State",
-             "Click a bar → cross-filter all charts to that state",
-             "ch-el", height=310, flex=1),
-    ),
+        # ════════════════════════════════════════════════════════
+        # TAB 3 — SHAP EXPLAINABILITY
+        # ════════════════════════════════════════════════════════
+        dcc.Tab(label="🔍 SHAP Explainability", value="tab-shap",
+            style={"padding":"10px 20px","fontWeight":"600","fontSize":"13px"},
+            selected_style={"padding":"10px 20px","fontWeight":"700","fontSize":"13px",
+                           "borderTop":f"3px solid {BRAND_BLUE}","color":BRAND_BLUE}),
+
+        # ════════════════════════════════════════════════════════
+        # TAB 4 — AI CREDIT MEMO
+        # ════════════════════════════════════════════════════════
+        dcc.Tab(label="🤖 AI Credit Memo", value="tab-ai",
+            style={"padding":"10px 20px","fontWeight":"600","fontSize":"13px"},
+            selected_style={"padding":"10px 20px","fontWeight":"700","fontSize":"13px",
+                           "borderTop":f"3px solid {BRAND_BLUE}","color":BRAND_BLUE}),
+    ]),
+
+    html.Div(id="tab-content"),
 
     html.Div(
-        "Mortgage Risk Analytics  |  Synthetic data  |  Basel III / APRA APS 112"
-        "  |  Click any chart to cross-filter all panels  |  ✕ Clear Selection to reset",
-        style={"textAlign":"center","padding":"12px","fontSize":"11px","color":"#9CA3AF",
+        "Mortgage Portfolio Risk Analytics  |  BigQuery  |  Basel III / APRA APS 112  |  Monte Carlo VaR  |  SHAP  |  AI Credit Memo",
+        style={"textAlign":"center","padding":"10px","fontSize":"11px","color":"#9CA3AF",
                "borderTop":"1px solid #E5E7EB","background":"white"}
     ),
 ])
@@ -200,6 +182,333 @@ app.layout = html.Div(style={"fontFamily":"'Segoe UI',Arial,sans-serif",
 # ══════════════════════════════════════════════════════════════════════════════
 # CROSS-FILTER STORE
 # ══════════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB CONTENT ROUTER
+# ══════════════════════════════════════════════════════════════════════════════
+
+def portfolio_tab_layout():
+    return html.Div([
+        html.Div(id="active-chips", style={
+            "padding":"6px 30px","background":"#EEF2FF","borderBottom":"1px solid #C7D2FE",
+            "minHeight":"30px","display":"flex","alignItems":"center","flexWrap":"wrap","gap":"6px"
+        }),
+        html.Div([
+            html.Div([
+                html.Label("State",   style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
+                dcc.Dropdown(id="dd-state",
+                    options=[{"label":"All States","value":"ALL"}]+[{"label":s,"value":s} for s in STATES],
+                    value="ALL", clearable=False, style={"fontSize":"12px"}),
+            ], style={"flex":"1"}),
+            html.Div([
+                html.Label("Purpose", style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
+                dcc.Dropdown(id="dd-purpose",
+                    options=[{"label":"All","value":"ALL"}]+[{"label":p,"value":p} for p in PURPOSES],
+                    value="ALL", clearable=False, style={"fontSize":"12px"}),
+            ], style={"flex":"1"}),
+            html.Div([
+                html.Label("Product", style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
+                dcc.Dropdown(id="dd-product",
+                    options=[{"label":"All","value":"ALL"}]+[{"label":p,"value":p} for p in PRODUCTS],
+                    value="ALL", clearable=False, style={"fontSize":"12px"}),
+            ], style={"flex":"1"}),
+            html.Div([
+                html.Label("LVR Range (%)", style={"fontSize":"11px","fontWeight":"600","color":"#374151","marginBottom":"3px"}),
+                dcc.RangeSlider(id="sl-lvr", min=0, max=120, step=5, value=[0,120],
+                    marks={0:"0",40:"40",80:"80",120:"120"},
+                    tooltip={"placement":"bottom","always_visible":False}),
+            ], style={"flex":"2","paddingTop":"4px"}),
+        ], style={"background":"white","padding":"14px 30px","display":"flex","gap":"20px",
+                  "alignItems":"flex-end","borderBottom":"1px solid #E5E7EB"}),
+        html.Div(id="kpi-row", style={"display":"flex","gap":"14px","padding":"18px 30px","flexWrap":"wrap"}),
+        row(card("Arrears Trend (2023–2024)","Hover to compare NPL vs 30+ DPD vs rate cycle","ch-trend",flex=2),
+            card("Arrears Waterfall","Click a bucket → all charts highlight that tier","ch-waterfall",flex=1)),
+        row(card("LVR Distribution","Click a bar → filter all charts to that LVR band","ch-lvr",flex=1),
+            card("NPL Rate — State × LVR Heatmap","Click a cell → filter to that state + LVR combination","ch-heat",flex=1.5)),
+        row(card("EAD by Credit Band","Click a band → dim everything else across all charts","ch-band",flex=1),
+            card("NIM vs Expected Loss Rate","Margin compression during 2023 rate hike cycle","ch-nim",flex=1),
+            card("Vintage Default Rate","Click a bar → filter to that origination year","ch-vintage",flex=1)),
+        row(card("PD vs LVR Scatter","Hover any dot for full loan details. Click to highlight that state.","ch-scatter",height=310,flex=1.5),
+            card("Expected Loss by State","Click a bar → cross-filter all charts to that state","ch-el",height=310,flex=1)),
+    ])
+
+
+def monte_carlo_tab_layout():
+    losses = mc_results["losses"] / 1e6
+    var95  = mc_results["var_95"]  / 1e6
+    var99  = mc_results["var_99"]  / 1e6
+    var999 = mc_results["var_999"] / 1e6
+    el     = mc_results["el"]      / 1e6
+    ul     = mc_results["unexpected_loss"] / 1e6
+
+    # Loss distribution histogram
+    fig_dist = go.Figure()
+    fig_dist.add_trace(go.Histogram(
+        x=losses, nbinsx=80, name="Simulated Loss",
+        marker_color=BRAND_BLUE, opacity=0.75
+    ))
+    fig_dist.add_vline(x=el,    line_color=BRAND_GREEN, line_dash="dash", line_width=2,
+                       annotation_text=f"EL: ${el:.0f}M", annotation_font_color=BRAND_GREEN)
+    fig_dist.add_vline(x=var95, line_color=BRAND_AMBER, line_dash="dot", line_width=2,
+                       annotation_text=f"95% VaR: ${var95:.0f}M", annotation_font_color=BRAND_AMBER)
+    fig_dist.add_vline(x=var99, line_color=BRAND_RED, line_dash="dot", line_width=2,
+                       annotation_text=f"99% VaR: ${var99:.0f}M", annotation_font_color=BRAND_RED)
+    fig_dist.add_vline(x=var999,line_color="#8B0000", line_dash="solid", line_width=2.5,
+                       annotation_text=f"99.9% VaR: ${var999:.0f}M", annotation_font_color="#8B0000")
+    fig_dist.update_layout(**LAYOUT_BASE, showlegend=False,
+        xaxis=dict(title="Portfolio Loss (AUD M)", gridcolor="#F3F4F6"),
+        yaxis=dict(title="Frequency (scenarios)", gridcolor="#F3F4F6"),
+        height=380)
+
+    # VaR summary bar
+    fig_var = go.Figure(go.Bar(
+        x=["Expected Loss", "VaR 95%", "VaR 99%", "VaR 99.9%", "CVaR 99.9%"],
+        y=[el, var95, var99, var999, mc_results["cvar_999"]/1e6],
+        marker_color=[BRAND_GREEN, BRAND_AMBER, BRAND_RED, "#8B0000", "#4B0000"],
+        text=[f"${v:.1f}M" for v in [el, var95, var99, var999, mc_results["cvar_999"]/1e6]],
+        textposition="outside"
+    ))
+    fig_var.update_layout(**LAYOUT_BASE, showlegend=False, height=300,
+        yaxis=dict(title="AUD Million", gridcolor="#F3F4F6"),
+        xaxis=dict(gridcolor="#F3F4F6"))
+
+    def mc_kpi(title, value, color, note=""):
+        return html.Div([
+            html.P(title, style={"margin":"0 0 2px","fontSize":"11px","color":"#6B7280","fontWeight":"600","textTransform":"uppercase"}),
+            html.H3(value, style={"margin":"0","fontSize":"22px","fontWeight":"700","color":color}),
+            html.P(note,  style={"margin":"2px 0 0","fontSize":"11px","color":"#9CA3AF"}),
+        ], style={"background":"white","borderRadius":"10px","padding":"16px 20px",
+                  "borderLeft":f"4px solid {color}","boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"})
+
+    return html.Div([
+        html.Div([
+            html.H2("Monte Carlo Portfolio Loss Simulation",
+                    style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"18px","fontWeight":"700"}),
+            html.P("10,000 correlated default scenarios using single-factor Gaussian copula (Basel II IRB methodology). "
+                   "Systematic factor represents macroeconomic shocks; idiosyncratic factor represents borrower-specific risk.",
+                   style={"margin":"0","color":"#6B7280","fontSize":"12px"}),
+        ], style={"padding":"20px 30px 10px"}),
+
+        html.Div([
+            mc_kpi("Expected Loss",    f"AUD {el:.1f}M",     BRAND_GREEN, "Mean of distribution"),
+            mc_kpi("VaR @ 95%",        f"AUD {var95:.1f}M",  BRAND_AMBER, "1-in-20 year event"),
+            mc_kpi("VaR @ 99%",        f"AUD {var99:.1f}M",  BRAND_RED,   "1-in-100 year event"),
+            mc_kpi("VaR @ 99.9%",      f"AUD {var999:.1f}M", "#8B0000",   "APRA ICAAP requirement"),
+            mc_kpi("Unexpected Loss",  f"AUD {ul:.1f}M",     BRAND_BLUE,  "VaR 99.9% minus EL"),
+            mc_kpi("Capital Required", f"AUD {mc_results['capital_req']/1e6:.1f}M", BRAND_BLUE, "8% of UL (Basel III)"),
+        ], style={"display":"flex","gap":"14px","padding":"10px 30px 16px","flexWrap":"wrap"}),
+
+        html.Div([
+            html.Div([
+                html.H4("Loss Distribution — 10,000 Scenarios",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("Histogram of simulated portfolio losses. VaR thresholds marked.",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(figure=fig_dist, config={"displayModeBar":False}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"2"}),
+            html.Div([
+                html.H4("VaR & CVaR Summary",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("Expected Loss → VaR 95% → 99% → 99.9% → CVaR",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(figure=fig_var, config={"displayModeBar":False}),
+                html.Div([
+                    html.P("📌 APRA ICAAP requires banks to hold capital against 99.9% VaR. "
+                           "The Unexpected Loss (UL = VaR 99.9% − EL) drives capital requirements under Basel III Pillar 2.",
+                           style={"fontSize":"11px","color":"#374151","background":"#EEF2FF",
+                                  "padding":"10px","borderRadius":"6px","margin":"10px 0 0"}),
+                ]),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+        ], style={"display":"flex","gap":"14px","padding":"0 30px 24px"}),
+    ])
+
+
+def shap_tab_layout():
+    # Global importance bar
+    gi = global_importance
+    fig_global = go.Figure(go.Bar(
+        x=gi["importance"], y=gi["feature"], orientation="h",
+        marker_color=BRAND_BLUE, opacity=0.85,
+        text=[f"{v:.4f}" for v in gi["importance"]], textposition="outside"
+    ))
+    fig_global.update_layout(**LAYOUT_BASE, showlegend=False, height=350,
+        xaxis=dict(title="Mean |SHAP value|", gridcolor="#F3F4F6"),
+        yaxis=dict(title=""), margin=dict(l=0,r=60,t=8,b=0))
+
+    loan_options = [{"label": f"{row['loan_id']} — {row['state']} | LVR {row['current_lvr']:.0f}% | {row['arrears_status']}",
+                     "value": i}
+                    for i, row in df[df["arrears_status"]!="Current"].head(50).iterrows()]
+
+    return html.Div([
+        html.Div([
+            html.H2("SHAP Explainability — Why Does This Loan Have This PD?",
+                    style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"18px","fontWeight":"700"}),
+            html.P("SHAP (SHapley Additive exPlanations) shows the exact contribution of each feature to a loan's default probability. "
+                   "Required by APRA CPG 220 model governance for all IRB models.",
+                   style={"margin":"0","color":"#6B7280","fontSize":"12px"}),
+        ], style={"padding":"20px 30px 10px"}),
+
+        html.Div([
+            html.Div([
+                html.H4("Global Feature Importance",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("Average absolute SHAP across all 10,000 loans — which factors drive PD most?",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(figure=fig_global, config={"displayModeBar":False}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+
+            html.Div([
+                html.H4("Individual Loan Waterfall",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("Select a flagged loan to see exactly why it has its PD — feature by feature.",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Dropdown(id="shap-loan-select",
+                    options=loan_options,
+                    value=loan_options[0]["value"] if loan_options else None,
+                    clearable=False,
+                    placeholder="Select a loan...",
+                    style={"fontSize":"12px","marginBottom":"10px"}),
+                dcc.Graph(id="shap-waterfall", config={"displayModeBar":False},
+                          style={"height":"300px"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+        ], style={"display":"flex","gap":"14px","padding":"0 30px 24px"}),
+    ])
+
+
+def ai_memo_tab_layout():
+    high_risk = df[
+        (df["arrears_status"] != "Current") |
+        (df["current_lvr"] > 85) |
+        (df["pd_estimate"] > 0.05)
+    ].head(100)
+    loan_opts = [
+        {"label": f"{r['loan_id']} — {r['state']} | PD {r['pd_estimate']*100:.2f}% | LVR {r['current_lvr']:.0f}% | {r['arrears_status']}",
+         "value": i}
+        for i, r in high_risk.iterrows()
+    ]
+    return html.Div([
+        html.Div([
+            html.H2("AI Credit Assessment Memo Generator",
+                    style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"18px","fontWeight":"700"}),
+            html.P("Select any flagged loan — the AI generates a structured credit officer memo with risk drivers, "
+                   "mitigants, regulatory flags, and a formal recommendation. Powered by Claude.",
+                   style={"margin":"0","color":"#6B7280","fontSize":"12px"}),
+        ], style={"padding":"20px 30px 10px"}),
+
+        html.Div([
+            html.Div([
+                html.Label("Select a high-risk loan:",
+                           style={"fontSize":"12px","fontWeight":"600","color":"#374151","marginBottom":"6px","display":"block"}),
+                dcc.Dropdown(id="memo-loan-select",
+                    options=loan_opts,
+                    value=loan_opts[0]["value"] if loan_opts else None,
+                    clearable=False, style={"fontSize":"12px","marginBottom":"12px"}),
+                html.Button("Generate Credit Memo", id="memo-btn", n_clicks=0, style={
+                    "background":BRAND_BLUE,"color":"white","border":"none",
+                    "borderRadius":"8px","padding":"10px 24px","cursor":"pointer",
+                    "fontSize":"13px","fontWeight":"600","width":"100%"
+                }),
+                html.Div(id="loan-snapshot", style={"marginTop":"16px"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"20px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"0 0 340px"}),
+
+            html.Div([
+                html.Div(id="memo-output", style={
+                    "background":"white","borderRadius":"10px","padding":"24px",
+                    "boxShadow":"0 1px 6px rgba(0,0,0,0.07)",
+                    "minHeight":"400px","whiteSpace":"pre-wrap",
+                    "fontFamily":"'Segoe UI',Arial","fontSize":"13px","lineHeight":"1.7",
+                    "color":"#1F2937"
+                }),
+            ], style={"flex":"1"}),
+        ], style={"display":"flex","gap":"16px","padding":"0 30px 24px","alignItems":"flex-start"}),
+    ])
+
+
+@callback(Output("tab-content","children"), Input("main-tabs","value"))
+def render_tab(tab):
+    if tab == "tab-portfolio": return portfolio_tab_layout()
+    if tab == "tab-mc":       return monte_carlo_tab_layout()
+    if tab == "tab-shap":     return shap_tab_layout()
+    if tab == "tab-ai":       return ai_memo_tab_layout()
+    return html.Div("Select a tab")
+
+
+# ── SHAP waterfall callback ───────────────────────────────────────────────────
+@callback(Output("shap-waterfall","figure"), Input("shap-loan-select","value"),
+          prevent_initial_call=True)
+def upd_shap_waterfall(loan_idx):
+    if loan_idx is None:
+        return go.Figure()
+    shap_df = get_loan_shap(shap_values, X_all, loan_idx)
+    loan    = df.loc[loan_idx]
+    base_pd = shap_model.predict_proba(X_all.iloc[[loan_idx]])[0][1]
+
+    colors = [BRAND_RED if v > 0 else BRAND_GREEN for v in shap_df["shap_value"]]
+    fig = go.Figure(go.Bar(
+        x=shap_df["shap_value"], y=shap_df["feature"],
+        orientation="h", marker_color=colors, opacity=0.85,
+        text=[f"{v:+.4f}" for v in shap_df["shap_value"]],
+        textposition="outside",
+        hovertemplate="%{y}<br>SHAP: %{x:+.4f}<br>Value: %{customdata}<extra></extra>",
+        customdata=shap_df["feature_value"].round(3),
+    ))
+    fig.add_vline(x=0, line_color="#374151", line_width=1)
+    fig.update_layout(**LAYOUT_BASE, showlegend=False,
+        title=dict(text=f"{loan['loan_id']} | PD: {base_pd*100:.3f}% | {loan['arrears_status']}",
+                   font=dict(size=12, color=BRAND_BLUE)),
+        xaxis=dict(title="SHAP value (red=raises PD, green=lowers PD)", gridcolor="#F3F4F6"),
+        yaxis=dict(title=""), margin=dict(l=0,r=60,t=40,b=0))
+    return fig
+
+
+# ── AI Memo callbacks ─────────────────────────────────────────────────────────
+@callback(Output("loan-snapshot","children"), Input("memo-loan-select","value"),
+          prevent_initial_call=True)
+def upd_snapshot(loan_idx):
+    if loan_idx is None: return ""
+    loan = df.loc[loan_idx]
+    rows = [
+        ("Loan ID",       loan["loan_id"]),
+        ("State",         loan["state"]),
+        ("Purpose",       loan["loan_purpose"]),
+        ("Repayment",     loan["repayment_type"]),
+        ("Arrears",       loan["arrears_status"]),
+        ("Current LVR",   f"{loan['current_lvr']:.1f}%"),
+        ("DSR",           f"{loan['debt_service_ratio']*100:.1f}%"),
+        ("Credit Score",  f"{loan['credit_score']:.0f}"),
+        ("PD Estimate",   f"{loan['pd_estimate']*100:.3f}%"),
+        ("Exp. Loss",     f"AUD {loan['expected_loss']:,.0f}"),
+    ]
+    return html.Table([
+        html.Tbody([
+            html.Tr([
+                html.Td(k, style={"fontSize":"11px","color":"#6B7280","padding":"3px 8px 3px 0","fontWeight":"600"}),
+                html.Td(v, style={"fontSize":"11px","color":"#1F2937","padding":"3px 0","fontWeight":"500"}),
+            ]) for k,v in rows
+        ])
+    ], style={"width":"100%","borderCollapse":"collapse"})
+
+
+@callback(Output("memo-output","children"),
+          Input("memo-btn","n_clicks"),
+          State("memo-loan-select","value"),
+          prevent_initial_call=True)
+def generate_memo(n_clicks, loan_idx):
+    if not n_clicks or loan_idx is None:
+        return "Select a loan and click Generate."
+    loan    = df.loc[loan_idx]
+    shap_df = get_loan_shap(shap_values, X_all, loan_idx)
+    try:
+        memo = generate_credit_memo(loan, shap_df)
+        return dcc.Markdown(memo, style={"lineHeight":"1.8","fontSize":"13px"})
+    except Exception as e:
+        return f"Error generating memo: {e}\n\nMake sure ANTHROPIC_API_KEY is set."
+
+
 @callback(
     Output("xf-store", "data"),
     Input("ch-waterfall", "clickData"),
