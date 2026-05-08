@@ -292,6 +292,11 @@ app.layout = html.Div(style={"fontFamily":"'Segoe UI',Arial,sans-serif",
             style={"padding":"10px 20px","fontWeight":"600","fontSize":"13px"},
             selected_style={"padding":"10px 20px","fontWeight":"700","fontSize":"13px",
                            "borderTop":f"3px solid {BRAND_BLUE}","color":BRAND_BLUE}),
+
+        dcc.Tab(label="⚡ Rate Shock", value="tab-rateshock",
+            style={"padding":"10px 20px","fontWeight":"600","fontSize":"13px"},
+            selected_style={"padding":"10px 20px","fontWeight":"700","fontSize":"13px",
+                           "borderTop":f"3px solid {BRAND_RED}","color":BRAND_RED}),
     ]),
 
     html.Div(id="tab-content"),
@@ -553,6 +558,337 @@ def ai_memo_tab_layout():
     ])
 
 
+def rate_shock_tab_layout():
+    return html.Div([
+        # Header
+        html.Div([
+            html.H2("⚡ Rate Shock Analyser",
+                    style={"margin":"0 0 4px","color":BRAND_RED,"fontSize":"18px","fontWeight":"700"}),
+            html.P("Simulate an RBA rate change and see how every metric across the portfolio reacts in real time. "
+                   "Drag the slider — all charts, KPIs and stress signals update instantly.",
+                   style={"margin":"0","color":"#6B7280","fontSize":"12px"}),
+        ], style={"padding":"20px 30px 10px"}),
+
+        # Slider
+        html.Div([
+            html.Div([
+                html.Label("RBA Rate Change (basis points)",
+                           style={"fontSize":"13px","fontWeight":"700","color":"#1F2937","marginBottom":"8px","display":"block"}),
+                dcc.Slider(
+                    id="rate-shock-slider",
+                    min=-100, max=300, step=25, value=0,
+                    marks={
+                        -100: {"label": "−100bps\nRate Cut", "style": {"color": BRAND_GREEN, "fontWeight":"600","fontSize":"11px"}},
+                        0:    {"label": "0\nNo Change", "style": {"color": "#374151","fontWeight":"600","fontSize":"11px"}},
+                        100:  {"label": "+100bps",    "style": {"color": BRAND_AMBER,"fontWeight":"600","fontSize":"11px"}},
+                        200:  {"label": "+200bps",    "style": {"color": BRAND_RED,  "fontWeight":"600","fontSize":"11px"}},
+                        300:  {"label": "+300bps\nGFC Level","style": {"color": "#8B0000","fontWeight":"600","fontSize":"11px"}},
+                    },
+                    tooltip={"placement":"top","always_visible":True},
+                ),
+            ], style={"flex":"1"}),
+            html.Div(id="shock-scenario-label", style={
+                "flex":"0 0 200px","background":BRAND_BLUE,"color":"white",
+                "borderRadius":"10px","padding":"14px 18px","textAlign":"center",
+                "alignSelf":"center"
+            }),
+        ], style={"display":"flex","gap":"24px","alignItems":"center",
+                  "background":"white","padding":"20px 30px","borderBottom":"1px solid #E5E7EB",
+                  "boxShadow":"0 1px 4px rgba(0,0,0,0.05)"}),
+
+        # KPI impact row
+        html.Div(id="shock-kpi-row",
+                 style={"display":"flex","gap":"14px","padding":"18px 30px 4px","flexWrap":"wrap"}),
+
+        # Charts row 1
+        html.Div([
+            html.Div([
+                html.H4("DSR Distribution — Before vs After",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("How the rate change shifts borrower affordability across the portfolio",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(id="shock-dsr-chart", config={"displayModeBar":False}, style={"height":"280px"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+
+            html.Div([
+                html.H4("Breach Rate by State",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("% of loans exceeding DSR 40% threshold after rate shock",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(id="shock-breach-state", config={"displayModeBar":False}, style={"height":"280px"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+
+            html.Div([
+                html.H4("Expected Loss — Before vs After",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("How EL changes by loan purpose under the shock",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(id="shock-el-chart", config={"displayModeBar":False}, style={"height":"280px"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+        ], style={"display":"flex","gap":"14px","padding":"10px 30px 14px"}),
+
+        # Charts row 2
+        html.Div([
+            html.Div([
+                html.H4("PD Shift by LVR Bucket",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("Which LVR segments see the biggest jump in default probability",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                dcc.Graph(id="shock-pd-lvr", config={"displayModeBar":False}, style={"height":"280px"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1"}),
+
+            html.Div([
+                html.H4("Most At-Risk Loans — Watchlist",
+                        style={"margin":"0 0 4px","color":BRAND_BLUE,"fontSize":"13px","fontWeight":"700"}),
+                html.P("Top 10 loans that breach serviceability after this rate shock",
+                       style={"margin":"0 0 8px","color":"#9CA3AF","fontSize":"11px"}),
+                html.Div(id="shock-watchlist", style={"overflowX":"auto"}),
+            ], style={"background":"white","borderRadius":"10px","padding":"18px",
+                      "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1.5"}),
+        ], style={"display":"flex","gap":"14px","padding":"0 30px 24px"}),
+    ])
+
+
+# ── Rate Shock callbacks ──────────────────────────────────────────────────────
+
+def apply_rate_shock(shock_bps):
+    """Return shocked copy of df with recalculated DSR and PD."""
+    d = df.copy()
+    shock = shock_bps / 100  # convert bps to percentage points
+    d["shocked_rate"]    = (d["interest_rate_pct"] + shock).clip(0)
+    # Recalculate monthly repayment with new rate
+    monthly_rate         = d["shocked_rate"] / 100 / 12
+    n_payments           = d["loan_term_years"] * 12
+    # P&I repayment formula
+    pi_mask              = d["repayment_type"] == "Principal & Interest"
+    mr                   = monthly_rate.copy()
+    mr[mr == 0]          = 1e-9
+    new_repayment        = d["monthly_repayment"].copy()
+    new_repayment[pi_mask] = (
+        d.loc[pi_mask, "outstanding_balance"] *
+        (mr[pi_mask] * (1 + mr[pi_mask])**n_payments[pi_mask]) /
+        ((1 + mr[pi_mask])**n_payments[pi_mask] - 1)
+    )
+    # IO: only interest changes
+    io_mask              = ~pi_mask
+    new_repayment[io_mask] = d.loc[io_mask, "outstanding_balance"] * mr[io_mask]
+
+    d["shocked_repayment"] = new_repayment
+    d["shocked_dsr"]       = (d["shocked_repayment"] * 12) / d["gross_annual_income"]
+    d["dsr_breach"]        = d["shocked_dsr"] > 0.40
+    d["dsr_breach_orig"]   = d["debt_service_ratio"] > 0.40
+
+    # Simple PD uplift: each 100bps raises PD by ~15% relatively for high DSR loans
+    uplift = (shock / 1.0) * 0.15 * (d["shocked_dsr"] / 0.35).clip(0.5, 3)
+    d["shocked_pd"]        = (d["pd_estimate"] * (1 + uplift)).clip(0, 0.5)
+    d["shocked_el"]        = d["shocked_pd"] * d["lgd_estimate"] * d["ead"]
+    return d
+
+
+def shock_kpi_card(title, before, after, unit="", color_flip=False):
+    delta = after - before
+    pct   = (delta / before * 100) if before != 0 else 0
+    up    = delta > 0
+    # For metrics where up = bad (losses, breaches), color red when up
+    bad   = up if not color_flip else not up
+    arrow = "↑" if up else "↓"
+    color = BRAND_RED if bad else BRAND_GREEN
+    return html.Div([
+        html.P(title, style={"margin":"0 0 2px","fontSize":"11px","color":"#6B7280",
+                              "fontWeight":"600","textTransform":"uppercase"}),
+        html.H3(f"{after:.2f}{unit}", style={"margin":"0","fontSize":"22px",
+                                              "fontWeight":"700","color":"#1F2937"}),
+        html.P(f"{arrow} {abs(delta):.2f}{unit} ({abs(pct):.1f}%)",
+               style={"margin":"2px 0 0","fontSize":"12px","color":color,"fontWeight":"600"}),
+    ], style={"background":"white","borderRadius":"10px","padding":"16px 18px",
+              "borderLeft":f"4px solid {color}",
+              "boxShadow":"0 1px 6px rgba(0,0,0,0.07)","flex":"1","minWidth":"140px"})
+
+
+@callback(
+    Output("shock-scenario-label","children"),
+    Output("shock-kpi-row","children"),
+    Output("shock-dsr-chart","figure"),
+    Output("shock-breach-state","figure"),
+    Output("shock-el-chart","figure"),
+    Output("shock-pd-lvr","figure"),
+    Output("shock-watchlist","children"),
+    Input("rate-shock-slider","value"),
+)
+def update_rate_shock(shock_bps):
+    d = apply_rate_shock(shock_bps)
+
+    # Scenario label
+    if shock_bps == 0:
+        label_txt = "No Change"; label_color = BRAND_BLUE
+    elif shock_bps < 0:
+        label_txt = f"Rate Cut\n{shock_bps}bps"; label_color = BRAND_GREEN
+    elif shock_bps <= 100:
+        label_txt = f"Mild Shock\n+{shock_bps}bps"; label_color = BRAND_AMBER
+    elif shock_bps <= 200:
+        label_txt = f"Moderate Shock\n+{shock_bps}bps"; label_color = BRAND_RED
+    else:
+        label_txt = f"Severe / GFC\n+{shock_bps}bps"; label_color = "#8B0000"
+
+    scenario_label = html.Div([
+        html.P(label_txt.split("\n")[0],
+               style={"margin":"0","fontSize":"14px","fontWeight":"700"}),
+        html.P(label_txt.split("\n")[1] if "\n" in label_txt else "",
+               style={"margin":"2px 0 0","fontSize":"20px","fontWeight":"700"}),
+    ], style={"background":label_color,"color":"white","borderRadius":"10px",
+              "padding":"14px 18px","textAlign":"center"})
+
+    # KPI cards
+    kpis = html.Div([
+        shock_kpi_card("Avg DSR",
+                       df["debt_service_ratio"].mean()*100,
+                       d["shocked_dsr"].mean()*100, unit="%"),
+        shock_kpi_card("DSR Breaches >40%",
+                       df["debt_service_ratio"].gt(0.40).sum(),
+                       d["dsr_breach"].sum(), unit=" loans"),
+        shock_kpi_card("Avg PD",
+                       df["pd_estimate"].mean()*100,
+                       d["shocked_pd"].mean()*100, unit="%"),
+        shock_kpi_card("Total Expected Loss",
+                       df["expected_loss"].sum()/1e6,
+                       d["shocked_el"].sum()/1e6, unit="M AUD"),
+        shock_kpi_card("Breach Rate",
+                       df["debt_service_ratio"].gt(0.40).mean()*100,
+                       d["dsr_breach"].mean()*100, unit="%"),
+    ], style={"display":"flex","gap":"14px","flexWrap":"wrap","width":"100%"})
+
+    # ── DSR distribution before vs after ─────────────────────────────────────
+    fig_dsr = go.Figure()
+    fig_dsr.add_trace(go.Histogram(
+        x=df["debt_service_ratio"]*100, nbinsx=50, name="Before shock",
+        marker_color=BRAND_BLUE, opacity=0.6
+    ))
+    fig_dsr.add_trace(go.Histogram(
+        x=d["shocked_dsr"]*100, nbinsx=50, name=f"After +{shock_bps}bps",
+        marker_color=BRAND_RED, opacity=0.6
+    ))
+    fig_dsr.add_vline(x=40, line_dash="dash", line_color="#374151",
+                      line_width=1.5, annotation_text="40% APRA threshold")
+    fig_dsr.update_layout(**LAYOUT_BASE, barmode="overlay",
+        legend=dict(orientation="h",y=-0.18,x=0,bgcolor="rgba(0,0,0,0)"),
+        xaxis=dict(title="DSR (%)", gridcolor="#F3F4F6"),
+        yaxis=dict(title="Loans",   gridcolor="#F3F4F6"))
+
+    # ── Breach rate by state ──────────────────────────────────────────────────
+    state_breach = d.groupby("state").agg(
+        before=("dsr_breach_orig","mean"),
+        after =("dsr_breach","mean")
+    ).reset_index().sort_values("after", ascending=True)
+    state_breach["before"] *= 100
+    state_breach["after"]  *= 100
+
+    fig_breach = go.Figure()
+    fig_breach.add_trace(go.Bar(
+        y=state_breach["state"], x=state_breach["before"],
+        name="Before", orientation="h", marker_color=BRAND_BLUE, opacity=0.7
+    ))
+    fig_breach.add_trace(go.Bar(
+        y=state_breach["state"], x=state_breach["after"],
+        name="After", orientation="h", marker_color=BRAND_RED, opacity=0.85
+    ))
+    fig_breach.update_layout(**LAYOUT_BASE, barmode="group",
+        legend=dict(orientation="h",y=-0.18,x=0,bgcolor="rgba(0,0,0,0)"),
+        xaxis=dict(title="DSR Breach Rate (%)", gridcolor="#F3F4F6"),
+        yaxis=dict(title=""))
+
+    # ── Expected Loss before vs after by purpose ──────────────────────────────
+    el_before = df.groupby("loan_purpose")["expected_loss"].sum()/1e6
+    el_after  = d.groupby("loan_purpose")["shocked_el"].sum()/1e6
+    purposes  = el_before.index.tolist()
+
+    fig_el = go.Figure()
+    fig_el.add_trace(go.Bar(
+        x=purposes, y=el_before.values, name="Before",
+        marker_color=BRAND_BLUE, opacity=0.7
+    ))
+    fig_el.add_trace(go.Bar(
+        x=purposes, y=el_after.values, name="After",
+        marker_color=BRAND_RED, opacity=0.85
+    ))
+    fig_el.update_layout(**LAYOUT_BASE, barmode="group",
+        legend=dict(orientation="h",y=-0.18,x=0,bgcolor="rgba(0,0,0,0)"),
+        xaxis=dict(title="Loan Purpose", gridcolor="#F3F4F6"),
+        yaxis=dict(title="Expected Loss (AUD M)", gridcolor="#F3F4F6"))
+
+    # ── PD shift by LVR bucket ────────────────────────────────────────────────
+    d["lvr_bucket2"] = pd.cut(d["current_lvr"],
+        bins=[0,60,70,80,90,200],
+        labels=["<60%","60-70%","70-80%","80-90%","90%+"])
+    pd_lvr = d.groupby("lvr_bucket2", observed=True).agg(
+        pd_before=("pd_estimate","mean"),
+        pd_after =("shocked_pd","mean")
+    ).reset_index()
+    pd_lvr["pd_before"] *= 100
+    pd_lvr["pd_after"]  *= 100
+    pd_lvr["delta"]      = pd_lvr["pd_after"] - pd_lvr["pd_before"]
+
+    bar_colors = [BRAND_RED if v > 0 else BRAND_GREEN for v in pd_lvr["delta"]]
+    fig_pd = go.Figure()
+    fig_pd.add_trace(go.Bar(
+        x=pd_lvr["lvr_bucket2"].astype(str), y=pd_lvr["pd_before"],
+        name="PD Before", marker_color=BRAND_BLUE, opacity=0.7
+    ))
+    fig_pd.add_trace(go.Bar(
+        x=pd_lvr["lvr_bucket2"].astype(str), y=pd_lvr["pd_after"],
+        name="PD After", marker_color=BRAND_RED, opacity=0.85
+    ))
+    fig_pd.update_layout(**LAYOUT_BASE, barmode="group",
+        legend=dict(orientation="h",y=-0.18,x=0,bgcolor="rgba(0,0,0,0)"),
+        xaxis=dict(title="LVR Bucket", gridcolor="#F3F4F6"),
+        yaxis=dict(title="Avg PD (%)", gridcolor="#F3F4F6"))
+
+    # ── Watchlist table ───────────────────────────────────────────────────────
+    # New breaches: loans that were fine before but breach after shock
+    new_breaches = d[
+        (~d["dsr_breach_orig"]) & d["dsr_breach"]
+    ].sort_values("shocked_el", ascending=False).head(10)
+
+    if len(new_breaches) == 0:
+        watchlist = html.P("No new DSR breaches at this shock level.",
+                          style={"color":BRAND_GREEN,"fontWeight":"600","fontSize":"13px","padding":"20px 0"})
+    else:
+        header_style = {"background":BRAND_BLUE,"color":"white","padding":"8px 10px",
+                        "fontSize":"11px","fontWeight":"700","textAlign":"left"}
+        cell_style   = {"padding":"7px 10px","fontSize":"11px","borderBottom":"1px solid #F3F4F6"}
+        red_cell     = {**cell_style,"color":BRAND_RED,"fontWeight":"600"}
+
+        rows = [html.Tr([
+            html.Th("Loan ID",     style=header_style),
+            html.Th("State",       style=header_style),
+            html.Th("DSR Before",  style=header_style),
+            html.Th("DSR After",   style=header_style),
+            html.Th("LVR",         style=header_style),
+            html.Th("Credit Score",style=header_style),
+            html.Th("Exp. Loss ↑", style=header_style),
+        ])]
+        for _, r in new_breaches.iterrows():
+            rows.append(html.Tr([
+                html.Td(r["loan_id"],                              style=cell_style),
+                html.Td(r["state"],                                style=cell_style),
+                html.Td(f"{r['debt_service_ratio']*100:.1f}%",    style=cell_style),
+                html.Td(f"{r['shocked_dsr']*100:.1f}%",           style=red_cell),
+                html.Td(f"{r['current_lvr']:.1f}%",               style=cell_style),
+                html.Td(f"{r['credit_score']:.0f}",               style=cell_style),
+                html.Td(f"AUD {r['shocked_el']:,.0f}",            style=red_cell),
+            ]))
+
+        watchlist = html.Table(rows, style={
+            "width":"100%","borderCollapse":"collapse",
+            "borderRadius":"8px","overflow":"hidden"
+        })
+
+    return scenario_label, kpis, fig_dsr, fig_breach, fig_el, fig_pd, watchlist
+
+
 # ── Glossary open/close ───────────────────────────────────────────────────────
 @callback(
     Output("glossary-panel", "style"),
@@ -573,10 +909,11 @@ def toggle_glossary(open_clicks, close_clicks, current_style):
 
 @callback(Output("tab-content","children"), Input("main-tabs","value"))
 def render_tab(tab):
-    if tab == "tab-portfolio": return portfolio_tab_layout()
-    if tab == "tab-mc":       return monte_carlo_tab_layout()
-    if tab == "tab-shap":     return shap_tab_layout()
-    if tab == "tab-ai":       return ai_memo_tab_layout()
+    if tab == "tab-portfolio":  return portfolio_tab_layout()
+    if tab == "tab-mc":        return monte_carlo_tab_layout()
+    if tab == "tab-shap":      return shap_tab_layout()
+    if tab == "tab-ai":        return ai_memo_tab_layout()
+    if tab == "tab-rateshock": return rate_shock_tab_layout()
     return html.Div("Select a tab")
 
 
